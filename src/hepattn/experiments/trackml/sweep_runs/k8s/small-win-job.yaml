@@ -39,9 +39,10 @@ spec:
           wait
           exit $rc
         resources:
-          # Same as the notebook session: one H100 with its 46 CPUs (even, as the nodes need) and 180 GB
-          requests: {cpu: "46", memory: 180G, nvidia.com/gpu: 1}
-          limits: {cpu: "46", memory: 180G, nvidia.com/gpu: 1}
+          # One H100. Since Dec 2026 the cluster allocates CPU and memory for GPU pods itself and rejects pods that
+          # set them (Kyverno policy validate-cpu-memory-resources)
+          requests: {nvidia.com/gpu: 1}
+          limits: {nvidia.com/gpu: 1}
         volumeMounts:
         - {name: shared, mountPath: /shared}
         - {name: dshm, mountPath: /dev/shm}          # matcher shared-memory buffers and DataLoader workers

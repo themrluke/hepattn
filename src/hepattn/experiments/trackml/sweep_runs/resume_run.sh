@@ -12,5 +12,6 @@ cfg=$(dirname "$(dirname "$ckpt")")/config.yaml
 key=$(grep -ao "comet.com/[^/ ]*/[^/ ]*/[0-9a-f]\{32\}" "$log" | head -1 | sed 's|.*/||')
 comet=()
 [ -n "$key" ] && comet=(--trainer.logger.init_args.experiment_key "$key" --trainer.logger.init_args.mode get)
-echo "=== $(date '+%F %H:%M') resuming from $ckpt, Comet experiment ${key:-NEW} ===" >> "$log"
+# leading newline: a killed run leaves its last progress-bar line unfinished, and the queues look for "^=== "
+printf '\n=== %s resuming from %s, Comet experiment %s ===\n' "$(date '+%F %H:%M')" "$ckpt" "${key:-NEW}" >> "$log"
 exec $P run_tracking.py fit --config "$cfg" --ckpt_path "$ckpt" "${comet[@]}" >> "$log" 2>&1
