@@ -4,7 +4,8 @@
 #   bash eval_results/auto_eval_study.sh <study>
 #
 # done or diverged -> best checkpoint by validation loss (over every attempt dir) -> test predictions -> UCL's
-# evaluator at IoU 0.5 and 0 -> eval_results/<run>_iou{0.5,0.0}.txt. The queue's markers are the only judge of a
+# evaluator at IoU 0.5 and 0 -> eval_results/<run>_iou{0.5,0.0}.txt, then the ~13 GB test predictions are deleted.
+# Waits while less than MIN_FREE_GB is free. The queue's markers are the only judge of a
 # run's state (the old loop marked runs failed from a traceback that a later resume made irrelevant).
 # Ends once every planned run is evaluated, given up, or failed to evaluate twice.
 study=${1:?usage: auto_eval_study.sh <study>}
@@ -32,14 +33,20 @@ for cb in c["trainer"]["callbacks"]:
 yaml.safe_dump(c, open(f"{d}/test_config.yaml", "w"), sort_keys=False)
 PY
   log "$short: testing best checkpoint $best"
-  $P run_tracking.py test --config "$dir/test_config.yaml" --ckpt_path "$best" > logs/${short}_test.out 2>&1 || return 1
   h5="$PWD/${best%.ckpt}__test.h5"
+  $P run_tracking.py test --config "$dir/test_config.yaml" --ckpt_path "$best" > logs/${short}_test.out 2>&1 || { rm -f "$h5"; return 1; }
   for iou in 0.5 0.0; do
-    IOU=$iou $P eval_results/eval_runs.py "$short=$h5" 2>&1 | grep -v -i warn > eval_results/${short}_iou${iou}.tmp || return 1
+    IOU=$iou $P eval_results/eval_runs.py "$short=$h5" 2>&1 | grep -v -i warn > eval_results/${short}_iou${iou}.tmp || { rm -f "$h5"; return 1; }
     mv eval_results/${short}_iou${iou}.tmp eval_results/${short}_iou${iou}.txt
   done
-  log "$short evaluated: eval_results/${short}_iou*.txt$([ -f $S/$short.diverged ] && echo ' (run had diverged)')"
+  # The predictions are ~13 GB per run; 33 of them filled /shared on 2 Nov. Rebuild one with
+  # `run_tracking.py test --config <dir>/test_config.yaml --ckpt_path <best ckpt>` when it is needed.
+  rm -f "$h5"
+  log "$short evaluated: eval_results/${short}_iou*.txt$([ -f $S/$short.diverged ] && echo ' (run had diverged)'); test predictions deleted"
 }
+declare -A FAILS   # run -> failed evaluations, in memory too (the marker can't be written on a full disk)
+MIN_FREE_GB=${QUEUE_MIN_FREE_GB:-50}
+free_gb() { df -P --block-size=1G logs | awk 'NR==2 {print $4}'; }
 
 log "evaluation loop for $study started in $(hostname)"
 while true; do
@@ -49,12 +56,14 @@ while true; do
     short=$(echo $1 | sed 's/^or/OR/')-s$2
     [ -f eval_results/${short}_iou0.0.txt ] && continue
     [ -f $S/$short.gaveup ] && continue
-    n=$(cat $S/$short.evalfail 2>/dev/null || echo 0)
+    n=$(cat $S/$short.evalfail 2>/dev/null || echo 0); [ ${FAILS[$short]:-0} -gt "$n" ] && n=${FAILS[$short]}
     [ "$n" -ge 2 ] && continue
     left=$((left + 1))
     [ -f $S/$short.done ] || [ -f $S/$short.diverged ] || continue
+    [ "$(free_gb)" -lt $MIN_FREE_GB ] && continue   # a test writes ~13 GB; wait for space (the queue logs LOW DISK)
     if ! evaluate $short; then
-      echo $((n + 1)) > $S/$short.evalfail; log "$short: evaluation FAILED (attempt $((n + 1)) of 2; see logs/${short}_test.out)"
+      FAILS[$short]=$((n + 1)); echo $((n + 1)) > $S/$short.evalfail
+      log "$short: evaluation FAILED (attempt $((n + 1)) of 2; see logs/${short}_test.out)"
     fi
   done
   [ $left -eq 0 ] && break
